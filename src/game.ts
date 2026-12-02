@@ -103,7 +103,7 @@ function layoutFor(W: number, H: number): Layout {
   // the link preview (1200 x 630): closer, from the box's lower edge to the tips, centred
   if (SHOT === 'og') {
     const s = H / 480
-    return { W, H, dpr, s, ox: W / 2 - 205 * s, oy: 2 - 218 * s, R: dpr * s }
+    return { W, H, dpr, s, ox: W / 2 - 205 * s, oy: 6 - 226 * s, R: dpr * s }
   }
   // phones: fit 390 x 844; desktop: scaled by height (at most 1.6) and centred, the desk fills the rest
   const s = W >= 700 && W > H ? Math.min(H / 844, 1.6) : Math.min(W / 390, H / 844)
