@@ -9,8 +9,9 @@
 import { CX, HEAD, JOINT, PRESS_R, GRIP_TOP, TIP, Speed, bowAt, clamp, gripOf, knotted, outcome, pressYOf, rng, uBreak, type Out } from './model'
 import {
   BUNDLE, EMPTY_SLEEVE, HT, RECEIPT, SLEEVE_K, SLEEVE_TOP, type BreakGeo, type Broken, type Piece, type Pt, type Spr,
-  bakeBroken, bakeWhole, bakeWood, breakGeo, drawBox, drawBundle, drawEmptySleeve, drawMat, drawTick, mk, paintDesk as paintLaminate, wrapReceipt,
+  bakeBroken, bakeWhole, bakeWood, breakGeo, drawBox, drawBundle, drawEmptySleeve, drawTick, mk, paintDesk as paintLaminate, wrapReceipt,
 } from './art'
+import { sound } from './sound'
 
 const Q = new URLSearchParams(location.search)
 const SHOT = Q.get('shot')
@@ -65,15 +66,15 @@ export interface GameHooks {
   onReceipt(): void
   onSleeve(): void
   /** the pair reached the used row (its slot index) */
-  onRowed(slot: number, clean: boolean): void
+  onRowed(pair: number, clean: boolean): void
 }
 
 export interface GameApi {
   snapshot(): HTMLCanvasElement
   /** scene → screen */
   toScreen(x: number, y: number): [number, number]
-  /** the screen position just right of a slot's tick in the used row */
-  tickAt(slot: number): [number, number] | null
+  /** the screen position just right of a pair's tick in the used row (null once it has left the row) */
+  tickOf(pair: number): [number, number] | null
   sleeveAt(): [number, number] | null
   setRed(red: boolean): void
   setReceipt(text: string): void
@@ -99,6 +100,11 @@ interface Layout {
 
 function layoutFor(W: number, H: number): Layout {
   const dpr = Math.min(window.devicePixelRatio || 1, 2)
+  // the link preview (1200 x 630): closer, from the box's lower edge to the tips, centred
+  if (SHOT === 'og') {
+    const s = H / 480
+    return { W, H, dpr, s, ox: W / 2 - 205 * s, oy: 2 - 218 * s, R: dpr * s }
+  }
   // phones: fit 390 x 844; desktop: scaled by height (at most 1.6) and centred, the desk fills the rest
   const s = W >= 700 && W > H ? Math.min(H / 844, 1.6) : Math.min(W / 390, H / 844)
   return { W, H, dpr, s, ox: (W - 390 * s) / 2, oy: Math.max(0, (H - 844 * s) / 2), R: dpr * s }
@@ -124,6 +130,7 @@ const REST: Pose = { tx: 0, ty: 0, rot: 0, k: 1 }
 interface Used {
   mini: Spr
   clean: boolean
+  pair: number
 }
 
 interface Splinter {
@@ -234,9 +241,6 @@ export function startGame(host: HTMLElement, hooks: GameHooks, opts: GameOpts): 
     const g = desk.g
     paintLaminate(g, W, H, dpr, SEED)
     const r = rng(SEED * 5 + 1)
-    // the mouse mat sits in the screen's own top-left corner (on desktop the scene is centred, the desk is not)
-    g.setTransform(L.R, 0, 0, L.R, 0, 0)
-    drawMat(g, r)
     g.setTransform(L.R, 0, 0, L.R, L.ox * dpr, L.oy * dpr)
     // CJK at 13 px, Latin at 12 (it wraps to three lines on the slip)
     const fontPx = /[぀-ヿ㐀-鿿]/.test(receiptText) ? 13 : 12
@@ -291,6 +295,7 @@ export function startGame(host: HTMLElement, hooks: GameHooks, opts: GameOpts): 
 
   function down(id: number, sx: number, sy: number) {
     hooks.onTouch()
+    sound.unlock()
     const [x, y] = toScene(sx, sy)
     // the whisker, plucked
     if (whiskerOn && broken?.other.whisker && (phase === 'done' || phase === 'fly')) {
@@ -770,13 +775,13 @@ export function startGame(host: HTMLElement, hooks: GameHooks, opts: GameOpts): 
         if (t >= SLIDE_MS) {
           const mini = bakeMini()
           const clean = info?.out === 0
-          if (mini) used.push({ mini, clean })
+          const was = pairNo
+          if (mini) used.push({ mini, clean, pair: was })
           if (used.length > ROW_MAX + 2) used.shift()
-          const slot = Math.min(used.length, ROW_MAX) - 1
           broken = null
           splinters = []
           newPair()
-          hooks.onRowed(slot, clean)
+          hooks.onRowed(was, clean)
         }
         moving = true
         break
@@ -900,7 +905,7 @@ export function startGame(host: HTMLElement, hooks: GameHooks, opts: GameOpts): 
   }
 
   async function shot(name: string) {
-    const G = clamp(num('grip', name === 'crooked' || name === 'card' ? 4 : name === 'beheaded' ? 0 : 10), 0, 10) / 10
+    const G = clamp(num('grip', name === 'crooked' || name === 'card' || name === 'og' ? 4 : name === 'beheaded' ? 0 : 10), 0, 10) / 10
     const V = Math.max(1, num('pull', name === 'clean' || name === 'strain' ? 100 : 300))
     const after = num('after', 300)
     run(SLIDE_MS + 300)
@@ -912,6 +917,7 @@ export function startGame(host: HTMLElement, hooks: GameHooks, opts: GameOpts): 
       case 'crooked':
       case 'beheaded':
       case 'split':
+      case 'og':
         pull(G, V)
         run(after)
         break
@@ -960,9 +966,11 @@ export function startGame(host: HTMLElement, hooks: GameHooks, opts: GameOpts): 
       return c
     },
     toScreen: (x, y) => [sx(x), sy(y)],
-    tickAt(slot) {
+    tickOf(pair) {
+      // where that pair stands in the row now (it moves along as pairs are added; null once it has left)
+      const slot = used.slice(-ROW_MAX).findIndex((u) => u.pair === pair)
       if (slot < 0) return null
-      const [x, y] = rowSlot(Math.min(slot, ROW_MAX - 1))
+      const [x, y] = rowSlot(slot)
       return [sx(x + 8), sy(y + (TIP - HT) * ROW_K + 9)]
     },
     sleeveAt: () => (sleeveOut ? [sx(EMPTY_SLEEVE[0] - 14), sy(EMPTY_SLEEVE[1])] : null),

@@ -356,14 +356,57 @@ export interface BreakGeo {
   out: number
   /** the pulled stick */
   side: -1 | 1
+  /** the model's crack (model.ts crackPath, exact) */
   crack: Pt[]
+  /** the drawn crack, stepped; for an uneven break it is the long tear below */
   stepped: Pt[]
+  /** where the drawn crack starts (its lowest point): the joint, or lower for a long tear */
+  y0: number
+}
+
+/** how far down the stick an uneven tear runs (from the head, as a share of the stick's length; the lead's gate, 2026-12-03) */
+export const TEAR = 0.6
+
+/** the drawn tear of a slight or crooked break (rendering only; D and the class are the model's): it starts on the pulled
+ *  stick's slit edge 60% of the way down, runs up inside the pulled stick getting deeper, and reaches the head D px in.
+ *  The fat stick keeps a long tapering strip of the thin one's wood over most of their length. */
+function tearPath(d: number, side: -1 | 1, r: () => number): Pt[] {
+  const y0 = HEAD + TEAR * (TIP - HEAD)
+  const out: Pt[] = []
+  const n = 10
+  for (let i = 0; i <= n; i++) {
+    const y = y0 + ((HEAD - y0) * i) / n
+    const u = (y - HEAD) / (y0 - HEAD)
+    const depth = d * (1 - Math.pow(u, 1.6))
+    const j = i === 0 || i === n ? 0 : (r() - 0.5) * 0.8 * Math.min(1, depth / 1.5)
+    out.push([CX + side * (slitHalf(y) + depth + j), y])
+  }
+  return out
 }
 
 export function breakGeo(d: number, out: number, side: -1 | 1, seed: number, pair: number): BreakGeo {
   const crack = crackPath(d, side, seed, pair)
-  const stepped = steppedCrack(crack, rng(seed * 131 + pair * 7 + 3), out === 0)
-  return { d, out, side, crack, stepped }
+  const r = rng(seed * 131 + pair * 7 + 3)
+  if (out === 1 || out === 2) {
+    const t = tearPath(d, side, r)
+    return { d, out, side, crack, stepped: steppedCrack(t, r, false), y0: t[0][1] }
+  }
+  return { d, out, side, crack, stepped: steppedCrack(crack, r, out === 0), y0: JOINT }
+}
+
+/** one stick's slit edge from the tip up to y0 (≥ the joint) */
+function slitEdgeTo(s: number, y0: number): Pt[] {
+  const out: Pt[] = []
+  for (let y = TIP; y > y0 + 0.5; y -= 6) out.push([innerX(s, y), y])
+  out.push([innerX(s, y0), y0])
+  return out
+}
+/** one stick's slit edge from y0 up to the joint */
+function slitEdgeUp(s: number, y0: number): Pt[] {
+  const out: Pt[] = []
+  for (let y = y0 - 6; y > JOINT; y -= 6) out.push([innerX(s, y), y])
+  out.push([CX, JOINT])
+  return out
 }
 
 /** the two pieces' outlines (rest pose), from the stepped crack */
@@ -375,8 +418,10 @@ function piecePolys(b: BreakGeo): { pulled: Pt[]; other: Pt[] } {
     const E = C[C.length - 1]
     const top: Pt = [E[0], HT]
     // pulled: its outer edge down, the slit up to the joint, the crack up to the head, across the end to its outer corner
-    const pulled: Pt[] = [...outerEdge(s), [innerX(s, TIP), TIP], ...slitEdge(s), ...C.slice(1), top]
-    const other: Pt[] = [top, ...rev.slice(0, -1), [CX, JOINT], ...slitEdge(-s as -1 | 1).reverse(), [innerX(-s, TIP), TIP], ...outerEdge(-s as -1 | 1).reverse()]
+    // (a long tear starts below the joint on the pulled stick's slit edge; the strip between it and the slit stays on the
+    // other piece)
+    const pulled: Pt[] = [...outerEdge(s), [innerX(s, TIP), TIP], ...slitEdgeTo(s, b.y0), ...C.slice(1), top]
+    const other: Pt[] = [top, ...rev, ...(b.y0 > JOINT + 0.5 ? slitEdgeUp(s, b.y0) : []), [CX, JOINT], ...slitEdge(-s as -1 | 1).reverse(), [innerX(-s, TIP), TIP], ...outerEdge(-s as -1 | 1).reverse()]
     return { pulled, other }
   }
   // beheaded: the crack ends outside the pulled stick's outer side, STUB px below the head
@@ -432,6 +477,27 @@ function bakePiece(wood: Spr, poly: Pt[], side: -1 | 1, torn: Pt[] | null, b: Br
   g.clip()
   g.drawImage(wood.c, wood.x, wood.y, wood.w, wood.h)
   if (torn && b) {
+    // the fat stick's extra wood (the strip it took from the thin one): a pale fresh-cut face, the whole strip
+    if (!isPulled && (b.out === 1 || b.out === 2)) {
+      const s = b.side
+      const strip: Pt[] = [...torn]
+      for (let y = HEAD; y < b.y0; y += 4) strip.push([innerX(s, y) + s * 0.6, y])
+      strip.push([innerX(s, b.y0), b.y0])
+      g.fillStyle = 'rgba(250,243,224,0.72)'
+      path(g, strip)
+      g.fill()
+      // its fibres, along the grain
+      for (let i = 0; i < 14; i++) {
+        const y = HEAD + 4 + r() * (b.y0 - HEAD - 20)
+        const len = 6 + r() * 30
+        const x = innerX(s, y) + s * (0.8 + r() * 4)
+        g.fillStyle = `rgba(175,135,75,${0.12 + r() * 0.14})`
+        g.fillRect(x, y, 0.45, len)
+      }
+      // the old groove line it carries is a shadow line now
+      g.fillStyle = 'rgba(120,88,40,0.35)'
+      g.fillRect(CX + (s > 0 ? 0 : -0.7), HEAD, 0.7, JOINT - HEAD)
+    }
     // the torn face: paler than the outside, in a ragged band along the crack
     g.lineJoin = 'miter'
     g.strokeStyle = TORN
@@ -509,8 +575,11 @@ function fibres(g: CanvasRenderingContext2D, torn: Pt[], side: -1 | 1, b: BreakG
     const xm = (x0 + x1) / 2
     const ym = (y0 + y1) / 2
     const off = Math.abs(xm - CX)
-    const intense = off > 1.1 || (b.out === 3 && across) || ym > JOINT - 10
-    const gap = () => (intense ? 2.6 + r() * 4.5 : 10 + r() * 14)
+    // a long tear (slight, crooked) is dense only near the head and where it starts; along its length, a medium fringe
+    const long = b.y0 > JOINT + 1
+    const intense = long ? ym < HEAD + 34 || ym > b.y0 - 14 : off > 1.1 || (b.out === 3 && across) || ym > JOINT - 10
+    const medium = long && !intense
+    const gap = () => (intense ? 2.6 + r() * 4.5 : medium ? 6 + r() * 8 : 10 + r() * 14)
     let d = acc
     for (; d < len; d += gap()) {
       const k = d / len
@@ -523,7 +592,7 @@ function fibres(g: CanvasRenderingContext2D, torn: Pt[], side: -1 | 1, b: BreakG
         // off the stub); along the grain, they lean out of the face toward the tips (the way the pieces were pulled)
         let dx: number
         let dy: number
-        let L = intense ? 4 + r() * 10 : 2 + r() * 4
+        let L = intense ? 4 + r() * 10 : medium ? 3 + r() * 6 : 2 + r() * 4
         if (b.out === 3 && across) {
           const dir = isPulled ? -1 : 1
           dx = (r() - 0.5) * 0.6
@@ -629,13 +698,42 @@ export function paintDesk(g: CanvasRenderingContext2D, W: number, H: number, dpr
   g.setTransform(dpr, 0, 0, dpr, 0, 0)
   g.fillStyle = '#D8D9D6'
   g.fillRect(0, 0, W, H)
-  const lg = g.createLinearGradient(0, 0, 0, H)
-  lg.addColorStop(0, 'rgba(255,255,255,0.10)')
-  lg.addColorStop(0.5, 'rgba(255,255,255,0)')
-  lg.addColorStop(1, 'rgba(60,62,58,0.06)')
-  g.fillStyle = lg
-  g.fillRect(0, 0, W, H)
   const r = rng(seed * 3 + 11)
+  // the laminate's printed woodgrain: long, faint, horizontal (across the chopsticks, so it never reads as their grain)
+  const k = Math.max(1, H / 844)
+  for (let y = -10; y < H + 10; ) {
+    const h = (0.6 + r() * 3.2) * k
+    const dark = r() < 0.55
+    const a = dark ? 0.015 + r() * 0.035 : 0.03 + r() * 0.05
+    g.fillStyle = dark ? `rgba(110,104,92,${a})` : `rgba(255,253,246,${a})`
+    const amp = (1 + r() * 4) * k
+    const wl = 300 + r() * 500
+    const ph = r() * 6.3
+    g.beginPath()
+    g.moveTo(0, y)
+    for (let x = 0; x <= W + 40; x += 40) g.lineTo(x, y + amp * Math.sin(x / wl + ph))
+    for (let x = W + 40; x >= 0; x -= 40) g.lineTo(x, y + h + amp * Math.sin(x / wl + ph) * 0.9)
+    g.closePath()
+    g.fill()
+    y += h + (1 + r() * 7) * k
+  }
+  // a few grain "cathedrals": long soft darker arcs
+  for (let i = 0; i < 5; i++) {
+    const cy = r() * H
+    const cx = r() * W
+    g.strokeStyle = `rgba(110,100,85,${0.025 + r() * 0.025})`
+    g.lineWidth = (1 + r() * 2) * k
+    g.beginPath()
+    g.ellipse(cx, cy, (220 + r() * 260) * k, (10 + r() * 14) * k, 0, Math.PI * 1.05, Math.PI * 1.95)
+    g.stroke()
+  }
+  // the desk lamp: a soft pool of warm light toward the top, falling off to the corners
+  const lamp = g.createRadialGradient(W * 0.55, H * 0.18, 0, W * 0.55, H * 0.18, Math.hypot(W, H) * 0.75)
+  lamp.addColorStop(0, 'rgba(255,250,235,0.16)')
+  lamp.addColorStop(0.45, 'rgba(255,250,235,0.04)')
+  lamp.addColorStop(1, 'rgba(50,48,42,0.16)')
+  g.fillStyle = lamp
+  g.fillRect(0, 0, W, H)
   const n = Math.round((W * H) / 22)
   const p = 1 / dpr
   for (let i = 0; i < n; i++) {
